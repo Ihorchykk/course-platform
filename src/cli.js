@@ -6,6 +6,7 @@ import { ioCommands } from "./commands/io.js";
 import { flushAudit } from "./events/auditLog.js"; // підписка журналу аудиту на події
 import { AppError, UsageError } from "./utils/errors.js";
 import { logger } from "./utils/logger.js";
+import { closeDb } from "./db/knex.js";
 
 const commands = { ...crud, ...ioCommands };
 
@@ -123,5 +124,5 @@ try {
 } catch (err) {
   process.exitCode = handleError(err);
 }
-await Promise.all([logger.flush(), flushAudit()]);
+await Promise.all([logger.flush(), flushAudit(), closeDb()]);
 // #endregion

@@ -52,6 +52,17 @@ export const schemas = Object.fromEntries(
 
 export const ENTITIES = Object.keys(schemas);
 
+// Службові поля, які заповнює сервер (не можна задати через add/update/API),
+// але за ними можна фільтрувати і сортувати. Варіант 3, ЛР4: м'яке видалення
+export const SYSTEM_FIELDS = {
+  courses: { archivedAt: { type: "string", nullable: true } },
+  enrollments: { archivedAt: { type: "string", nullable: true } },
+};
+
+// Усі поля, доступні для читання: id, поля моделі, службові поля
+export const readableFields = (entity) =>
+  ["id", ...Object.keys(schemas[entity]), ...Object.keys(SYSTEM_FIELDS[entity] ?? {})];
+
 // #region validate
 // Повертає масив повідомлень про помилки; порожній масив – дані коректні.
 // partial: true – перевіряються лише передані поля (для оновлення)

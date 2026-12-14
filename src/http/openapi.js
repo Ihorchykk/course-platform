@@ -186,6 +186,9 @@ export function buildOpenApi() {
         },
       },
     },
+    securitySchemes: {
+      bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "JWT" },
+    },
     parameters: {
       Id: { name: "id", in: "path", required: true, schema: { type: "integer", minimum: 1 } },
       IfMatch: {
@@ -264,6 +267,99 @@ export function buildOpenApi() {
     },
   };
 
+  // #region auth-paths (ЛР4)
+  const tokens = {
+    type: "object",
+    properties: {
+      user: { type: "object" },
+      accessToken: { type: "string" },
+      refreshToken: { type: "string" },
+      tokenType: { type: "string", enum: ["Bearer"] },
+      expiresIn: { type: "string" },
+    },
+  };
+  const unauthorized = problem("Немає токена або він недійсний");
+  const forbidden = problem("Недостатньо прав");
+  const body = (schema, example) => ({
+    required: true, content: { "application/json": { schema, ...(example ? { example } : {}) } },
+  });
+  const refreshBody = body({ type: "object", required: ["refreshToken"], properties: { refreshToken: { type: "string" } } });
+  Object.assign(paths, {
+    "/auth/login": {
+      post: {
+        tags: ["Автентифікація"], summary: "Вхід: пара токенів", security: [],
+        requestBody: body({
+          type: "object", required: ["email", "password"],
+          properties: { email: { type: "string" }, password: { type: "string", format: "password" } },
+        }, { email: "admin@univ.edu.ua", password: "ваш-пароль-2026" }),
+        responses: { 200: json({ type: "object", properties: { data: tokens } }), 401: unauthorized, ...pick(400, 429) },
+      },
+    },
+    "/auth/refresh": {
+      post: {
+        tags: ["Автентифікація"], summary: "Ротація токена оновлення", security: [], requestBody: refreshBody,
+        responses: { 200: json({ type: "object", properties: { data: tokens } }), 401: unauthorized, ...pick(400) },
+      },
+    },
+    "/auth/logout": {
+      post: {
+        tags: ["Автентифікація"], summary: "Вихід: відкликання токена оновлення", security: [], requestBody: refreshBody,
+        responses: { 204: { description: "Токен відкликано" }, ...pick(400) },
+      },
+    },
+    "/auth/me": {
+      get: { tags: ["Автентифікація"], summary: "Поточний користувач", responses: { 200: json({ type: "object" }), 401: unauthorized } },
+    },
+    "/users": {
+      get: { tags: ["Автентифікація"], summary: "Користувачі (admin)", responses: { 200: json({ type: "object" }), 401: unauthorized, 403: forbidden } },
+      post: {
+        tags: ["Автентифікація"],
+        summary: "Створити користувача (admin)",
+        description: "Вимоги до пароля (варіант 3): щонайменше 12 символів, літера й цифра",
+        requestBody: body({
+          type: "object", required: ["email", "password", "role"],
+          properties: {
+            email: { type: "string", format: "email" },
+            password: { type: "string", minLength: 12 },
+            role: { type: "string", enum: ["admin", "teacher", "student"] },
+            teacherId: { type: "integer" },
+            studentId: { type: "integer" },
+          },
+        }),
+        responses: { 201: json({ type: "object" }, "Створено"), 401: unauthorized, 403: forbidden, ...pick(400, 422) },
+      },
+    },
+    "/courses/{id}/enrollments": {
+      parameters: [{ $ref: "#/components/parameters/Id" }],
+      post: {
+        tags: [TITLES.courses],
+        summary: "Запис на курс (admin – будь-якого студента, student – себе)",
+        requestBody: body({ type: "object", properties: { studentId: { type: "integer" } } }, { studentId: 2 }),
+        responses: { 201: json({ type: "object" }, "Створено"), 401: unauthorized, 403: forbidden, ...pick(400, 404, 422) },
+      },
+    },
+    "/courses/{id}/restore": {
+      parameters: [{ $ref: "#/components/parameters/Id" }],
+      post: {
+        tags: [TITLES.courses], summary: "Відновити архівний курс (admin, варіант 3)",
+        responses: { 200: json({ type: "object" }), 401: unauthorized, 403: forbidden, ...pick(404, 409) },
+      },
+    },
+    "/enrollments/{id}/grade": {
+      parameters: [{ $ref: "#/components/parameters/Id" }],
+      patch: {
+        tags: [TITLES.enrollments], summary: "Виставити оцінку (викладач – лише на власних курсах)",
+        requestBody: body({ type: "object", required: ["grade"], properties: { grade: { type: ["integer", "null"], minimum: 0, maximum: 100 } } }, { grade: 90 }),
+        responses: { 200: json({ type: "object" }), 401: unauthorized, 403: forbidden, ...pick(400, 404) },
+      },
+    },
+    "/my/courses": {
+      get: { tags: [TITLES.enrollments], summary: "Мої курси (student)", responses: { 200: json({ type: "object" }), 401: unauthorized, 403: forbidden } },
+    },
+  });
+  paths["/courses/{id}"].delete.summary = "М'яке видалення: архівування курсу разом із записами (варіант 3)";
+  // #endregion
+
   return {
     openapi: "3.1.0",
     info: {
@@ -274,9 +370,10 @@ export function buildOpenApi() {
     },
     servers: [{ url: "/api" }],
     tags: Object.entries(TITLES).map(([entity, name]) => ({ name, description: `Ресурс /${entity}` }))
-      .concat({ name: "Службові", description: "Стан сервера і статистика" }),
-    // ЛР3: автентифікації ще немає; у ЛР4 тут з'являється схема bearer (JWT)
-    security: [],
+      .concat({ name: "Службові", description: "Стан сервера і статистика" },
+        { name: "Автентифікація", description: "Вхід, токени, користувачі" }),
+    // ЛР4: усі маршрути, крім позначених security: [], потребують JWT
+    security: [{ bearerAuth: [] }],
     paths: withOperationIds(paths),
     components,
   };

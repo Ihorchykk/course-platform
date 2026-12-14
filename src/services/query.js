@@ -1,6 +1,8 @@
 // Фільтрація і сортування списків (ЛР1, завдання 6–7).
 // Модуль не залежить від сховища: ті самі умови використовуються і в API (ЛР3)
-import { schemas, coerceValue } from "../models/schemas.js";
+import {
+  schemas, SYSTEM_FIELDS, readableFields, coerceValue,
+} from "../models/schemas.js";
 import { UsageError } from "../utils/errors.js";
 
 // Порядок важливий: двосимвольні оператори перевіряються раніше за односимвольні
@@ -8,9 +10,9 @@ const OPERATORS = [">=", "<=", "!=", "~=", ">", "<", "="];
 
 function fieldRule(entity, field, option) {
   if (field === "id") return { type: "integer" };
-  const rule = schemas[entity][field];
+  const rule = schemas[entity][field] ?? SYSTEM_FIELDS[entity]?.[field];
   if (!rule) {
-    const known = ["id", ...Object.keys(schemas[entity])].join(", ");
+    const known = readableFields(entity).join(", ");
     throw new UsageError(`--${option}: невідоме поле "${field}". Доступні: ${known}`);
   }
   return rule;

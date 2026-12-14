@@ -2,7 +2,7 @@
 import { createInterface } from "node:readline/promises";
 import * as service from "../services/entityService.js";
 import { parseCondition } from "../services/query.js";
-import { coerce, ENTITIES, schemas } from "../models/schemas.js";
+import { coerce, ENTITIES, readableFields } from "../models/schemas.js";
 import { formatTable, formatStats } from "../utils/format.js";
 import { UsageError } from "../utils/errors.js";
 import { config } from "../config.js";
@@ -41,7 +41,7 @@ export function need(entity, id, withId = false) {
 function parseFields(entity, raw) {
   if (!raw) return undefined;
   const fields = raw.split(",").map((f) => f.trim()).filter(Boolean);
-  const known = ["id", ...Object.keys(schemas[entity])];
+  const known = readableFields(entity);
   const unknown = fields.filter((f) => !known.includes(f));
   if (unknown.length > 0) {
     throw new UsageError(`--fields: невідомі поля ${unknown.join(", ")}. Доступні: ${known.join(", ")}`);

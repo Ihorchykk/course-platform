@@ -1,20 +1,16 @@
-// Бізнес-логіка: CRUD для будь-якої сутності, правила цілісності, статистика.
-// Сервіс не знає про термінал: його без змін використає REST API у ЛР3
-import { readAll, writeAll } from "../storage/jsonStore.js";
+// Бізнес-логіка над базою даних SQLite (ЛР4). Публічний інтерфейс збігається з ЛР1–ЛР3,
+// тому CLI, імпорт, звіти і HTTP-шар не змінюються.
+// options.user – автентифікований користувач API ({ id, role, teacherId, studentId });
+// без нього (CLI, скрипти) операція виконується з правами системи
+import { db } from "../db/knex.js";
+import { mapDbError } from "../db/dbErrors.js";
 import { schemas, validate, normalize } from "../models/schemas.js";
 import {
-  UsageError, ValidationError, NotFoundError, ConflictError,
+  UsageError, ValidationError, NotFoundError, ConflictError, ForbiddenError,
 } from "../utils/errors.js";
 import { logger } from "../utils/logger.js";
 import { bus, EVENTS } from "../events/bus.js";
-import { withLock } from "../utils/mutex.js";
-
-// Усі зміни JSON-сховища виконуються послідовно під одним ключем (ЛР3, п. 3.6):
-// операція видалення з каскадом і запис на курс читають кілька файлів одночасно
-const LOCK = "json-store";
-import {
-  matchesAll, conditionsFromObject, parseSort, compareBy,
-} from "./query.js";
+import { conditionsFromObject, parseSort } from "./query.js";
 
 export function assertEntity(entity) {
   if (!Object.hasOwn(schemas, entity)) {
@@ -23,181 +19,285 @@ export function assertEntity(entity) {
   }
 }
 
-// #region list
-// options.conditions – умови [{ field, op, value }] (CLI --where),
-// options.filter – об'єкт { поле: значення } (рівність / входження),
-// options.teacher – фільтр варіанта 3: курси викладача за частиною ПІБ,
-// options.sort – "semester,-credits", options.order – напрям для полів без знака
-export async function list(entity, options = {}) {
-  assertEntity(entity);
-  const {
-    conditions = [], filter = {}, teacher, sort, order = "asc", page = 1, pageSize = 10,
-  } = options;
-  const all = [...conditions, ...conditionsFromObject(entity, filter)];
-  let items = (await readAll(entity)).filter((item) => matchesAll(item, all));
+// #region mapping
+// SQLite зберігає boolean як 0/1: перетворюємо за схемою моделі
+const BOOL_FIELDS = Object.fromEntries(Object.entries(schemas).map(([entity, fields]) =>
+  [entity, Object.entries(fields).filter(([, r]) => r.type === "boolean").map(([f]) => f)]));
 
-  if (teacher !== undefined) {
-    if (entity !== "courses") throw new UsageError("--teacher застосовується лише до courses");
-    const ids = await teacherIdsByName(teacher);
-    items = items.filter((course) => ids.has(course.teacherId));
+export function fromRow(entity, row) {
+  if (!row) return row;
+  const result = { ...row };
+  for (const field of BOOL_FIELDS[entity]) {
+    if (result[field] !== null && result[field] !== undefined) result[field] = Boolean(result[field]);
   }
-  const keys = parseSort(entity, sort, order);
-  if (keys.length > 0) items = items.toSorted(compareBy(keys));
-  const start = (page - 1) * pageSize;
-  return { items: items.slice(start, start + pageSize), total: items.length, page, pageSize };
+  return result;
+}
+
+function toRow(entity, record) {
+  const result = { ...record };
+  for (const field of BOOL_FIELDS[entity]) {
+    if (typeof result[field] === "boolean") result[field] = result[field] ? 1 : 0;
+  }
+  return result;
 }
 // #endregion
 
-// Варіант 3, ЛР1 завдання 6: id викладачів, у ПІБ яких є заданий фрагмент
-async function teacherIdsByName(part) {
-  const needle = String(part).trim().toLocaleLowerCase("uk");
-  const teachers = await readAll("teachers");
-  return new Set(teachers
-    .filter((t) => t.fullName.toLocaleLowerCase("uk").includes(needle))
-    .map((t) => t.id));
+// #region access
+const isAdmin = (user) => !user || user.role === "admin";
+const ARCHIVABLE = new Set(["courses", "enrollments"]);
+
+// Варіант 3, ЛР4 завдання 8: архівні курси (і записи на них) бачить лише адміністратор.
+// Студент бачить лише власні записи на курси
+function scope(query, entity, user) {
+  if (!isAdmin(user) && ARCHIVABLE.has(entity)) query.whereNull(`${entity}.archivedAt`);
+  if (user?.role === "student" && entity === "enrollments") {
+    query.where("enrollments.studentId", user.studentId ?? -1);
+  }
+  return query;
 }
 
-// Усі записи сутності (експорт, звіти)
+function denyArchived(entity, record, user) {
+  if (ARCHIVABLE.has(entity) && record.archivedAt && !isAdmin(user)) {
+    logger.warn("Спроба доступу до архівного запису", { entity, id: record.id, userId: user.id });
+    throw new ForbiddenError("Архівні записи доступні лише адміністратору");
+  }
+  if (entity === "enrollments" && user?.role === "student" && record.studentId !== user.studentId) {
+    logger.warn("Спроба доступу до чужого запису", { entity, id: record.id, userId: user.id });
+    throw new ForbiddenError("Студент має доступ лише до власних записів");
+  }
+}
+// #endregion
+
+// #region list
+const escapeLike = (text) => text.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+
+function applyCondition(query, entity, { field, op, value }) {
+  const column = `${entity}.${field}`;
+  const rule = schemas[entity][field] ?? (field === "archivedAt" ? { type: "date" } : { type: "integer" });
+  if (value === null) {
+    if (op === "=") query.whereNull(column); else query.whereNotNull(column);
+    return;
+  }
+  const v = typeof value === "boolean" ? Number(value) : value;
+  if (op === "~=") {
+    query.whereRaw("ulower(??) LIKE ? ESCAPE '\\'", [column, `%${escapeLike(String(v).toLocaleLowerCase("uk"))}%`]);
+  } else if ((op === "=" || op === "!=") && rule.type === "string") {
+    query.whereRaw(`ulower(??) ${op === "=" ? "=" : "<>"} ?`, [column, String(v).toLocaleLowerCase("uk")]);
+  } else {
+    // оператор узято з білого списку parseCondition, значення – параметр запиту
+    query.where(column, op === "!=" ? "<>" : op, v);
+  }
+}
+
+export async function list(entity, options = {}) {
+  assertEntity(entity);
+  const {
+    conditions = [], filter = {}, teacher, sort, order = "asc", page = 1, pageSize = 10, user,
+  } = options;
+  const query = scope(db(entity), entity, user);
+  for (const c of [...conditions, ...conditionsFromObject(entity, filter)]) applyCondition(query, entity, c);
+
+  if (teacher !== undefined) {
+    if (entity !== "courses") throw new UsageError("--teacher застосовується лише до courses");
+    // Варіант 3: курси викладача за частиною ПІБ (підзапит, параметризований)
+    query.whereIn("teacherId", db("teachers").select("id")
+      .whereRaw("ulower(fullName) LIKE ? ESCAPE '\\'", [`%${escapeLike(String(teacher).trim().toLocaleLowerCase("uk"))}%`]));
+  }
+  // Кількість записів – копією запиту до застосування LIMIT і OFFSET
+  const [{ total }] = await query.clone().count({ total: "*" });
+  // Імена полів сортування перевірено за схемою (parseSort): ідентифікатори не параметризуються
+  for (const { field, dir } of parseSort(entity, sort, order)) {
+    const type = schemas[entity][field]?.type;
+    if (type === "string") query.orderByRaw(`uk_key(??) ${dir < 0 ? "DESC" : "ASC"}`, [field]);
+    else query.orderBy(field, dir < 0 ? "desc" : "asc");
+  }
+  query.orderBy("id", "asc").limit(pageSize).offset((page - 1) * pageSize);
+  const items = (await query).map((row) => fromRow(entity, row));
+  return { items, total: Number(total), page, pageSize };
+}
+// #endregion
+
 export async function all(entity) {
   assertEntity(entity);
-  return readAll(entity);
+  return (await db(entity).orderBy("id")).map((row) => fromRow(entity, row));
 }
 
-// Знімок усіх колекцій одним читанням (звіти ЛР2)
+// Знімок активних (неархівних) даних для статистики і звітів
 export async function snapshot() {
-  const [teachers, courses, students, enrollments] = await Promise.all(
-    ["teachers", "courses", "students", "enrollments"].map((e) => readAll(e)),
-  );
-  return { teachers, courses, students, enrollments };
+  const [teachers, courses, students, enrollments] = await Promise.all([
+    db("teachers").orderBy("id"),
+    db("courses").whereNull("archivedAt").orderBy("id"),
+    db("students").orderBy("id"),
+    db("enrollments").whereNull("archivedAt").orderBy("id"),
+  ]);
+  return {
+    teachers,
+    courses,
+    students: students.map((s) => fromRow("students", s)),
+    enrollments,
+  };
 }
 
-export async function getById(entity, id) {
+export async function getById(entity, id, { user, trx = db } = {}) {
   assertEntity(entity);
-  const item = (await readAll(entity)).find((x) => x.id === id);
-  if (!item) throw new NotFoundError(entity, id);
-  return item;
+  const record = fromRow(entity, await trx(entity).where({ id }).first());
+  if (!record) throw new NotFoundError(entity, id);
+  if (user) denyArchived(entity, record, user);
+  return record;
 }
 
 // #region create
-export function create(entity, data) {
-  return withLock(LOCK, () => createUnlocked(entity, data));
-}
-
-async function createUnlocked(entity, data) {
+export async function create(entity, data, { user } = {}) {
   assertEntity(entity);
   const { id: _ignored, ...rest } = data;
   const errors = validate(entity, rest);
   if (errors.length > 0) throw new ValidationError(errors);
-
-  const items = await readAll(entity);
   const fields = normalize(entity, rest);
-  await checkRules(entity, fields, items);
-
-  const id = items.reduce((max, item) => Math.max(max, item.id), 0) + 1;
-  const record = { id, ...fields };
-  items.push(record);
-  await writeAll(entity, items);
-  logger.change(`${entity}: створено запис id=${id}`);
-  bus.emit(EVENTS.CREATED, { entity, record });
+  let record;
+  try {
+    record = await db.transaction(async (trx) => {
+      await checkRules(trx, entity, fields); // зрозумілі повідомлення для користувача
+      // обмеження бази даних – остаточна перевірка
+      const [id] = await trx(entity).insert(toRow(entity, fields));
+      return getById(entity, id, { trx });
+    });
+  } catch (err) {
+    throw mapDbError(err);
+  }
+  logger.change(`${entity}: створено запис id=${record.id}`, { userId: user?.id });
+  bus.emit(EVENTS.CREATED, { entity, record, user }); // подія лише після фіксації транзакції
   return record;
 }
 // #endregion
 
-// options.replace – повна заміна (PUT): відсутні необов'язкові поля видаляються;
-// options.precondition(current) – перевірка всередині блокування (If-Match, права доступу)
-export function update(entity, id, patch, options = {}) {
-  return withLock(LOCK, () => updateUnlocked(entity, id, patch, options));
-}
-
-async function updateUnlocked(entity, id, patch, { replace = false, precondition } = {}) {
+export async function update(entity, id, patch, { replace = false, precondition, user } = {}) {
   assertEntity(entity);
   if ("id" in patch) throw new ValidationError(["id: поле змінювати не можна"]);
   const errors = validate(entity, patch, { partial: !replace });
   if (errors.length > 0) throw new ValidationError(errors);
-
-  const items = await readAll(entity);
-  const index = items.findIndex((x) => x.id === id);
-  if (index === -1) throw new NotFoundError(entity, id);
-
-  const before = items[index];
-  await precondition?.(before);
-  const updated = replace ? { id, ...normalize(entity, patch) } : { ...before, ...patch };
-  await checkRules(entity, updated, items, id);
-  items[index] = updated;
-  await writeAll(entity, items);
-  logger.change(`${entity}: оновлено запис id=${id}`, { fields: Object.keys(patch) });
-  bus.emit(EVENTS.UPDATED, { entity, before, record: updated });
-  return updated;
+  let before;
+  let record;
+  try {
+    record = await db.transaction(async (trx) => {
+      before = await getById(entity, id, { trx, user });
+      await precondition?.(before, trx);
+      const changes = replace
+        ? Object.fromEntries(Object.keys(schemas[entity]).map((f) => [f, patch[f] ?? null]))
+        : patch;
+      await checkRules(trx, entity, { ...before, ...changes }, id);
+      await trx(entity).where({ id }).update(toRow(entity, changes));
+      return getById(entity, id, { trx });
+    });
+  } catch (err) {
+    throw mapDbError(err);
+  }
+  logger.change(`${entity}: оновлено запис id=${id}`, { fields: Object.keys(patch), userId: user?.id });
+  bus.emit(EVENTS.UPDATED, { entity, before, record, user });
+  return record;
 }
 
 // #region remove
-// cascade: true – разом зі студентом або курсом видаляються пов'язані enrollments
-// (ЛР1, завдання 8). Викладача з курсами видалити не можна навіть каскадно
-export function remove(entity, id, { cascade = false, precondition } = {}) {
-  return withLock(LOCK, () => removeUnlocked(entity, id, { cascade, precondition }));
-}
-
-async function removeUnlocked(entity, id, { cascade = false, precondition } = {}) {
+// courses – м'яке видалення (варіант 3): архівування курсу разом із записами.
+// students з cascade – разом із записами на курси (ЛР1, завдання 8)
+export async function remove(entity, id, { cascade = false, precondition, user } = {}) {
   assertEntity(entity);
-  const items = await readAll(entity);
-  const index = items.findIndex((x) => x.id === id);
-  if (index === -1) throw new NotFoundError(entity, id);
-  await precondition?.(items[index]);
-
+  if (entity === "courses") return archiveCourse(id, { precondition, user });
   const report = { [entity]: 1 };
-  const dependents = await findDependents(entity, id);
-  if (dependents.length > 0) {
-    const cascadable = cascade && dependents.every((d) => d.entity === "enrollments");
-    if (!cascadable) {
-      throw new ConflictError(`Неможливо видалити ${entity} id=${id}: є залежні записи`,
-        dependents.map((d) => `${d.entity}.${d.field}: записів – ${d.count}`));
-    }
-    for (const { entity: other, field } of dependents) {
-      const rows = await readAll(other);
-      const kept = rows.filter((row) => row[field] !== id);
-      report[other] = (report[other] ?? 0) + rows.length - kept.length;
-      await writeAll(other, kept);
-      for (const row of rows.filter((r) => r[field] === id)) {
-        bus.emit(EVENTS.REMOVED, { entity: other, record: row, cascade: true });
+  let removed;
+  try {
+    removed = await db.transaction(async (trx) => {
+      const current = await getById(entity, id, { trx, user });
+      await precondition?.(current, trx);
+      const dependents = await findDependents(trx, entity, id);
+      if (dependents.length > 0) {
+        const cascadable = cascade && dependents.every((d) => d.entity === "enrollments");
+        if (!cascadable) {
+          throw new ConflictError(`Неможливо видалити ${entity} id=${id}: є залежні записи`,
+            dependents.map((d) => `${d.entity}.${d.field}: записів – ${d.count}`));
+        }
+        for (const { entity: other, field } of dependents) {
+          report[other] = await trx(other).where(field, id).del();
+        }
       }
-      logger.change(`${other}: каскадно видалено ${rows.length - kept.length} записів`,
-        { reason: `${entity} id=${id}` });
-    }
+      await trx(entity).where({ id }).del();
+      return current;
+    });
+  } catch (err) {
+    throw mapDbError(err);
   }
-  const [removed] = items.splice(index, 1);
-  await writeAll(entity, items);
-  logger.change(`${entity}: видалено запис id=${id}`);
-  bus.emit(EVENTS.REMOVED, { entity, record: removed });
+  logger.change(`${entity}: видалено запис id=${id}`, { report, userId: user?.id });
+  bus.emit(EVENTS.REMOVED, { entity, record: removed, user });
   return { removed, report };
 }
 // #endregion
 
+// #region archive
+// Варіант 3, ЛР4 завдання 6: архівування курсу разом із записами – одна транзакція.
+// failAfterEnrollments – штучна помилка на останньому кроці для перевірки атомарності
+export async function archiveCourse(id, { precondition, user, failAfterEnrollments = false } = {}) {
+  const now = new Date().toISOString();
+  let result;
+  try {
+    result = await db.transaction(async (trx) => {
+      const course = await getById("courses", id, { trx });
+      await precondition?.(course, trx);
+      if (course.archivedAt) throw new ConflictError(`Курс ${course.code} уже архівовано`);
+      const enrollments = await trx("enrollments")
+        .where({ courseId: id }).whereNull("archivedAt").update({ archivedAt: now });
+      if (failAfterEnrollments) throw new Error("Штучна помилка після архівування записів");
+      await trx("courses").where({ id }).update({ archivedAt: now });
+      return { removed: { ...course, archivedAt: now }, report: { courses: 1, enrollments } };
+    });
+  } catch (err) {
+    throw mapDbError(err);
+  }
+  logger.change(`courses: архівовано id=${id} разом із записами (${result.report.enrollments})`,
+    { userId: user?.id });
+  bus.emit(EVENTS.REMOVED, { entity: "courses", record: result.removed, user, soft: true });
+  return result;
+}
+
+export async function restoreCourse(id, { user } = {}) {
+  const record = await db.transaction(async (trx) => {
+    const course = await getById("courses", id, { trx });
+    if (!course.archivedAt) throw new ConflictError(`Курс ${course.code} не архівовано`);
+    await trx("enrollments").where({ courseId: id, archivedAt: course.archivedAt })
+      .update({ archivedAt: null });
+    await trx("courses").where({ id }).update({ archivedAt: null });
+    return getById("courses", id, { trx });
+  });
+  logger.change(`courses: відновлено id=${id}`, { userId: user?.id });
+  bus.emit(EVENTS.UPDATED, { entity: "courses", record, user });
+  return record;
+}
+// #endregion
+
 // #region rules
-// Правила цілісності: унікальність, зовнішні ключі, місця на курсі
-async function checkRules(entity, record, items, currentId = null) {
+// Попередня перевірка правил формує зрозумілі повідомлення; обмеження БД – остаточний рубіж
+async function checkRules(trx, entity, record, currentId = null) {
   const errors = [];
   for (const [field, rule] of Object.entries(schemas[entity])) {
     const value = record[field];
     if (value === undefined || value === null) continue;
     if (rule.unique) {
-      const taken = items.some((x) => x.id !== currentId
-        && String(x[field]).toLowerCase() === String(value).toLowerCase());
+      const taken = await trx(entity).whereRaw("?? = ? COLLATE NOCASE", [field, value])
+        .whereNot("id", currentId ?? -1).first("id");
       if (taken) errors.push(`${field}: значення "${value}" вже існує`);
     }
     if (rule.ref) {
-      const exists = (await readAll(rule.ref)).some((x) => x.id === value);
+      const exists = await trx(rule.ref).where({ id: value }).first("id");
       if (!exists) errors.push(`${field}: у ${rule.ref} немає запису з id=${value}`);
     }
   }
-
   if (entity === "enrollments" && errors.length === 0) {
-    const others = items.filter((e) => e.id !== currentId);
-    const duplicate = others.some((e) =>
-      e.studentId === record.studentId && e.courseId === record.courseId);
+    const duplicate = await trx("enrollments")
+      .where({ studentId: record.studentId, courseId: record.courseId })
+      .whereNot("id", currentId ?? -1).first("id");
     if (duplicate) errors.push("студент уже записаний на цей курс");
-
-    const course = await getById("courses", record.courseId);
-    const taken = others.filter((e) => e.courseId === record.courseId).length;
+    const course = await trx("courses").where({ id: record.courseId }).first();
+    if (course.archivedAt) errors.push(`курс ${course.code} архівовано: запис неможливий`);
+    const [{ taken }] = await trx("enrollments").where({ courseId: record.courseId })
+      .whereNot("id", currentId ?? -1).count({ taken: "*" });
     if (taken >= course.maxStudents) {
       errors.push(`курс ${course.code} заповнений: ${taken}/${course.maxStudents}`);
     }
@@ -206,103 +306,145 @@ async function checkRules(entity, record, items, currentId = null) {
 }
 // #endregion
 
-// #region create-many
-// Пакетне створення (ЛР2, імпорт). Індекси Set/Map будуються один раз, тому перевірка
-// n рядків має складність O(n), а не O(n²), як при поелементному виклику create().
-// rows: [{ line, data }] – дані вже пройшли перевірку схемою.
-// Повертає { created, rejected: [{ line, errors }] }; dryRun – нічого не записує
-export function createMany(entity, rows, { dryRun = false } = {}) {
-  return withLock(LOCK, () => createManyUnlocked(entity, rows, { dryRun }));
-}
-
-async function createManyUnlocked(entity, rows, { dryRun = false } = {}) {
-  assertEntity(entity);
-  const schema = schemas[entity];
-  const items = await readAll(entity);
-  let nextId = items.reduce((max, item) => Math.max(max, item.id), 0) + 1;
-
-  const uniques = new Map(); // поле -> Set значень у нижньому регістрі
-  const refs = new Map(); // поле -> Set наявних id
-  for (const [field, rule] of Object.entries(schema)) {
-    if (rule.unique) {
-      uniques.set(field, new Set(items.map((x) => String(x[field]).toLowerCase())));
-    }
-    if (rule.ref) refs.set(field, new Set((await readAll(rule.ref)).map((x) => x.id)));
-  }
-  let pairs = null; // "studentId:courseId"
-  let taken = null; // courseId -> кількість записів
-  let capacity = null; // courseId -> maxStudents
-  if (entity === "enrollments") {
-    pairs = new Set(items.map((e) => `${e.studentId}:${e.courseId}`));
-    taken = new Map();
-    for (const e of items) taken.set(e.courseId, (taken.get(e.courseId) ?? 0) + 1);
-    capacity = new Map((await readAll("courses")).map((c) => [c.id, c.maxStudents]));
-  }
-
-  const created = [];
-  const rejected = [];
-  for (const { line, data } of rows) {
-    const fields = normalize(entity, data);
-    const errors = [];
-    for (const [field, set] of uniques) {
-      const value = fields[field];
-      if (value != null && set.has(String(value).toLowerCase())) {
-        errors.push(`${field}: значення "${value}" вже існує`);
-      }
-    }
-    for (const [field, set] of refs) {
-      const value = fields[field];
-      if (value != null && !set.has(value)) {
-        errors.push(`${field}: у ${schema[field].ref} немає запису з id=${value}`);
-      }
-    }
-    if (pairs && errors.length === 0) {
-      const key = `${fields.studentId}:${fields.courseId}`;
-      if (pairs.has(key)) errors.push("студент уже записаний на цей курс");
-      const count = taken.get(fields.courseId) ?? 0;
-      if (count >= capacity.get(fields.courseId)) {
-        errors.push(`курс id=${fields.courseId} заповнений: ${count}/${capacity.get(fields.courseId)}`);
-      }
-    }
-    if (errors.length > 0) {
-      rejected.push({ line, errors });
-      continue;
-    }
-    // Оновлюємо індекси, щоб дублікати всередині самого файлу теж відхилялися
-    for (const [field, set] of uniques) {
-      if (fields[field] != null) set.add(String(fields[field]).toLowerCase());
-    }
-    if (pairs) {
-      pairs.add(`${fields.studentId}:${fields.courseId}`);
-      taken.set(fields.courseId, (taken.get(fields.courseId) ?? 0) + 1);
-    }
-    const record = { id: nextId, ...fields };
-    nextId += 1;
-    created.push(record);
-  }
-  if (!dryRun && created.length > 0) {
-    await writeAll(entity, [...items, ...created]);
-    logger.change(`${entity}: імпортовано записів – ${created.length}`);
-  }
-  return { created: created.length, rejected };
-}
-// #endregion
-
-// Шукає записи інших сутностей, що посилаються на цей запис
-async function findDependents(entity, id) {
+async function findDependents(trx, entity, id) {
   const result = [];
   for (const [other, schema] of Object.entries(schemas)) {
     for (const [field, rule] of Object.entries(schema)) {
       if (rule.ref !== entity) continue;
-      const count = (await readAll(other)).filter((x) => x[field] === id).length;
+      const [{ count }] = await trx(other).where(field, id).count({ count: "*" });
       if (count > 0) result.push({ entity: other, field, count });
     }
   }
   return result;
 }
 
-// #region course-grades
-// Варіант 3, ЛР3 завдання 6: статистика оцінок курсу (GET /courses/{id}/grades)
+// #region create-many
+// Пакетний імпорт однією транзакцією з точкою збереження (SAVEPOINT) для кожного рядка:
+// помилковий рядок відхиляється, решта фіксується разом. dryRun – транзакція скасовується
+const DRY_RUN = Symbol("dry-run");
+
+export async function createMany(entity, rows, { dryRun = false } = {}) {
+  assertEntity(entity);
+  const rejected = [];
+  let created = 0;
+  try {
+    await db.transaction(async (trx) => {
+      for (const { line, data } of rows) {
+        const fields = normalize(entity, data);
+        try {
+          // вкладена транзакція Knex = SAVEPOINT; помилка скасовує лише цей рядок
+          await trx.transaction(async (sp) => {
+            await checkRules(sp, entity, fields);
+            await sp(entity).insert(toRow(entity, fields));
+          });
+          created += 1;
+        } catch (err) {
+          const mapped = mapDbError(err);
+          rejected.push({ line, errors: mapped.details?.length ? mapped.details : [mapped.message] });
+        }
+      }
+      if (dryRun) throw DRY_RUN; // скасування всієї транзакції
+    });
+  } catch (err) {
+    if (err !== DRY_RUN) throw mapDbError(err);
+  }
+  if (!dryRun && created > 0) logger.change(`${entity}: імпортовано записів – ${created}`);
+  return { created, rejected };
+}
+// #endregion
+
+// #region course-enrollment
+// POST /courses/{id}/enrollments: адміністратор записує будь-якого студента,
+// студент – лише себе (контроль доступу на рівні запису)
+export async function enroll(courseId, studentId, { user } = {}) {
+  const sid = user?.role === "student" ? user.studentId : studentId;
+  if (user?.role === "student" && studentId !== undefined && studentId !== user.studentId) {
+    logger.warn("Спроба записати іншого студента", { userId: user.id, studentId });
+    throw new ForbiddenError("Студент може записати на курс лише себе");
+  }
+  if (sid === undefined || sid === null) throw new ValidationError(["studentId: обов'язкове поле"]);
+  await getById("courses", courseId, { user }); // 404 / 403 для архівного курсу
+  const today = new Date().toISOString().slice(0, 10);
+  return create("enrollments", { studentId: sid, courseId, enrolledAt: today, grade: null }, { user });
+}
+
+// PATCH /enrollments/{id}/grade: викладач змінює оцінки лише на власних курсах
+export async function setGrade(enrollmentId, grade, { user } = {}) {
+  return update("enrollments", enrollmentId, { grade }, {
+    user,
+    // Запит виконується через trx: пул better-sqlite3 має одне з'єднання, і запит через db
+    // очікував би на з'єднання, зайняте самою транзакцією
+    precondition: async (enrollment, trx) => {
+      if (user?.role !== "teacher") return;
+      const course = await trx("courses").where({ id: enrollment.courseId }).first("teacherId");
+      if (course.teacherId !== user.teacherId) {
+        logger.warn("Спроба змінити оцінку на чужому курсі", { userId: user.id, enrollmentId });
+        throw new ForbiddenError("Викладач змінює оцінки лише на власних курсах");
+      }
+    },
+  });
+}
+
+// «Мої курси» студента: записи з даними курсів
+export async function myCourses(user) {
+  const rows = await db("enrollments as e")
+    .join("courses as c", "c.id", "e.courseId")
+    .join("teachers as t", "t.id", "c.teacherId")
+    .where("e.studentId", user.studentId ?? -1)
+    .whereNull("e.archivedAt").whereNull("c.archivedAt")
+    .orderBy("e.enrolledAt", "desc")
+    .select("e.id as enrollmentId", "e.enrolledAt", "e.grade", "c.id as courseId", "c.code",
+      "c.title", "c.credits", "c.semester", "c.hours", "t.fullName as teacher");
+  return rows;
+}
+// #endregion
+
+// #region stats
+export function average(values) {
+  return values.length === 0
+    ? null
+    : Number((values.reduce((sum, v) => sum + v, 0) / values.length).toFixed(1));
+}
+const gradesOf = (records) => records.map((e) => e.grade).filter(Number.isFinite);
+
+export function computeStats({ teachers, courses, students, enrollments }) {
+  const perCourse = courses
+    .map((course) => {
+      const records = enrollments.filter((e) => e.courseId === course.id);
+      return {
+        code: course.code,
+        enrolled: records.length,
+        capacity: course.maxStudents,
+        loadPct: Math.round((records.length / course.maxStudents) * 100),
+        avgGrade: average(gradesOf(records)),
+      };
+    })
+    .toSorted((a, b) => b.enrolled - a.enrolled || a.code.localeCompare(b.code));
+
+  // Варіант 3, ЛР1 завдання 9: частка записів на курси без оцінки
+  const ungraded = enrollments.filter((e) => e.grade === null || e.grade === undefined).length;
+  return {
+    counts: {
+      teachers: teachers.length,
+      courses: courses.length,
+      students: students.length,
+      enrollments: enrollments.length,
+    },
+    avgCredits: average(courses.map((c) => c.credits)),
+    avgGrade: average(gradesOf(enrollments)),
+    ungradedShare: {
+      ungraded,
+      total: enrollments.length,
+      pct: enrollments.length === 0 ? 0 : Number(((ungraded / enrollments.length) * 100).toFixed(1)),
+    },
+    perCourse,
+  };
+}
+
+export async function stats() {
+  return computeStats(await snapshot());
+}
+
 export function gradeStats(course, records) {
   const grades = records.map((e) => e.grade).filter(Number.isFinite).toSorted((a, b) => a - b);
   const mid = Math.floor(grades.length / 2);
@@ -327,61 +469,10 @@ export function gradeStats(course, records) {
   };
 }
 
-export async function courseGrades(courseId) {
-  const course = await getById("courses", courseId); // 404, якщо курсу немає
-  const records = (await readAll("enrollments")).filter((e) => e.courseId === courseId);
+// Варіант 3, ЛР3 завдання 6: GET /courses/{id}/grades
+export async function courseGrades(courseId, { user } = {}) {
+  const course = await getById("courses", courseId, { user });
+  const records = await db("enrollments").where({ courseId }).whereNull("archivedAt");
   return gradeStats(course, records);
-}
-// #endregion
-
-// #region stats
-export function average(values) {
-  return values.length === 0
-    ? null
-    : Number((values.reduce((sum, v) => sum + v, 0) / values.length).toFixed(1));
-}
-const gradesOf = (records) => records.map((e) => e.grade).filter(Number.isFinite);
-
-// Обчислення статистики над уже прочитаними даними (використовується і в ЛР4)
-export function computeStats({ teachers, courses, students, enrollments }) {
-  const perCourse = courses
-    .map((course) => {
-      const records = enrollments.filter((e) => e.courseId === course.id);
-      return {
-        code: course.code,
-        enrolled: records.length,
-        capacity: course.maxStudents,
-        loadPct: Math.round((records.length / course.maxStudents) * 100),
-        avgGrade: average(gradesOf(records)),
-      };
-    })
-    .toSorted((a, b) => b.enrolled - a.enrolled || a.code.localeCompare(b.code));
-
-  // Варіант 3, ЛР1 завдання 9: частка записів на курси без оцінки
-  const ungraded = enrollments.filter((e) => e.grade === null || e.grade === undefined).length;
-  const ungradedShare = {
-    ungraded,
-    total: enrollments.length,
-    pct: enrollments.length === 0
-      ? 0
-      : Number(((ungraded / enrollments.length) * 100).toFixed(1)),
-  };
-
-  return {
-    counts: {
-      teachers: teachers.length,
-      courses: courses.length,
-      students: students.length,
-      enrollments: enrollments.length,
-    },
-    avgCredits: average(courses.map((c) => c.credits)),
-    avgGrade: average(gradesOf(enrollments)),
-    ungradedShare,
-    perCourse,
-  };
-}
-
-export async function stats() {
-  return computeStats(await snapshot());
 }
 // #endregion

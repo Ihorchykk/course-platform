@@ -29,4 +29,13 @@ export const config = Object.freeze({
     .split(",").map((s) => s.trim()).filter(Boolean),
   rateLimit: Number(env.RATE_LIMIT ?? 150), // варіант 3: 150 запитів за хвилину
   enableTestRoutes: env.ENABLE_TEST_ROUTES === "true",
+  // База даних і безпека (ЛР4)
+  dbFile: env.DB_FILE === ":memory:" ? ":memory:" : path.resolve(root, env.DB_FILE ?? "data/courses.db"),
+  jwtSecret: env.JWT_SECRET ?? "",
+  accessTokenTtl: env.ACCESS_TOKEN_TTL ?? "15m",
+  refreshTokenDays: Number(env.REFRESH_TOKEN_DAYS ?? 7),
+  bcryptRounds: Number(env.BCRYPT_ROUNDS ?? 12),
+  seedPassword: env.SEED_PASSWORD ?? "",
+  loginRateLimit: Number(env.LOGIN_RATE_LIMIT ?? 10),
+  staticDir: path.resolve(root, env.STATIC_DIR ?? "client/dist"),
 });
