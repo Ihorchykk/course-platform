@@ -9,3 +9,6 @@ coverage/
 client/dist/
 samples/big-*
 out.json
+data/e2e.db*
+test-results/
+playwright-report/

@@ -7,7 +7,7 @@ import { DEFAULT_SORT, RANGE_FILTERS } from "../models/variant.js";
 const REQUIRED = "обов'язкове поле";
 
 // #region field
-function fieldSchema(rule, { item = false } = {}) {
+export function fieldSchema(rule, { item = false } = {}) {
   // відсутнє значення і значення неправильного типу отримують різні повідомлення
   const typeError = (expected) => (issue) =>
     (issue.input === undefined ? REQUIRED : expected);

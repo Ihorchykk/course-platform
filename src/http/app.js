@@ -1,4 +1,5 @@
 // Фабрика застосунку Express: тест отримує екземпляр без запуску мережевого сервера
+import { existsSync } from "node:fs";
 import express from "express";
 import helmet from "helmet";
 import cors from "cors";
@@ -33,6 +34,11 @@ export function createApp() {
   app.get("/api/openapi.json", (_req, res) => res.json(openapi));
   app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openapi));
   app.use("/api", apiRouter());
+
+  // Зібраний клієнт (npm run client:build): клієнт і API за однією адресою
+  if (existsSync(config.staticDir)) {
+    app.use(express.static(config.staticDir, { index: "index.html", maxAge: "1h" }));
+  }
 
   app.use(notFound); // 404 для невідомих маршрутів
   app.use(errorHandler); // єдиний формат відповідей про помилки

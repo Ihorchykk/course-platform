@@ -1,0 +1,13 @@
+node_modules
+client/dist
+coverage
+logs
+reports
+exports
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+.git
+samples/big-*

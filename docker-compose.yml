@@ -1,0 +1,19 @@
+# Запуск: docker compose up -d --build
+# Початкове наповнення: docker compose exec api node scripts/db.js seed
+services:
+  api:
+    build: .
+    image: course-platform:latest
+    env_file: .env # JWT_SECRET і SEED_PASSWORD – лише з .env, не з образу
+    environment:
+      NODE_ENV: production
+      CORS_ORIGINS: http://localhost:3000
+    ports:
+      - "127.0.0.1:3000:3000" # лише локальний інтерфейс
+    volumes:
+      - course-data:/app/data # база даних переживає перезапуск контейнера
+    restart: unless-stopped
+    init: true
+
+volumes:
+  course-data:

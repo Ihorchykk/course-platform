@@ -11,6 +11,7 @@ import { authenticate, authorize } from "../middleware/auth.js";
 import { etagOf } from "../middleware/etag.js";
 import { idParams } from "../schemas.js";
 import { config } from "../../config.js";
+import { db } from "../../db/knex.js";
 import { TooManyRequestsError } from "../../utils/errors.js";
 
 const ADMIN = authorize("admin");
@@ -71,6 +72,15 @@ export function apiRouter() {
 
   router.get("/health", (_req, res) => {
     res.json({ status: "ok", uptime: Math.round(process.uptime()), time: new Date().toISOString() });
+  });
+  // Готовність (ЛР5, завдання 10): перевірка з'єднання з базою даних для HEALTHCHECK
+  router.get("/ready", async (_req, res) => {
+    try {
+      await db.raw("select 1 from users limit 1");
+      res.json({ status: "ready" });
+    } catch {
+      res.status(503).json({ status: "unavailable" });
+    }
   });
   router.use("/auth", authRouter());
 

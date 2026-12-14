@@ -20,7 +20,7 @@ export const config = Object.freeze({
   reportsDir: path.resolve(root, env.REPORTS_DIR ?? "reports"),
   logLevel: env.LOG_LEVEL ?? "warn",
   logFormat: env.LOG_FORMAT ?? "text",
-  logToFile: env.LOG_TO_FILE !== "false" && env.NODE_ENV !== "test",
+  logToFile: env.LOG_TO_FILE ? env.LOG_TO_FILE === "true" : env.NODE_ENV !== "test",
   pageSize: Number(env.PAGE_SIZE ?? 10),
   // HTTP-сервер (ЛР3)
   host: env.HOST ?? "127.0.0.1",
