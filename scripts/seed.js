@@ -1,15 +1,21 @@
-// Генератор тестових даних: node scripts/seed.js --count 50 --seed 42
-// Перезаписує data/*.json. Однаковий seed дає однакові дані на будь-якому комп'ютері
+// Генератор тестових даних (ЛР1, завдання 13; варіант 3 – 80 студентів, seed 103):
+//   node scripts/seed.js --count 80 --seed 103 [--out data]
+// Перезаписує <out>/*.json. Однаковий seed дає однакові дані на будь-якому комп'ютері
 import { parseArgs } from "node:util";
-import { writeAll } from "../src/storage/jsonStore.js";
+import { writeFile, mkdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import path from "node:path";
 import { validate } from "../src/models/schemas.js";
+import { config } from "../src/config.js";
 
 const { values } = parseArgs({
   options: {
-    count: { type: "string", default: "50" },
-    seed: { type: "string", default: "42" },
+    count: { type: "string", default: "80" },
+    seed: { type: "string", default: "103" },
+    out: { type: "string" },
   },
 });
+const outDir = values.out ? path.resolve(values.out) : config.dataDir;
 const count = Number(values.count);
 const seed = Number(values.seed);
 if (!Number.isInteger(count) || count < 1 || !Number.isInteger(seed)) {
@@ -57,6 +63,7 @@ const courses = [
   id: i + 1, code, title, credits, semester,
   teacherId: (i % teachers.length) + 1,
   maxStudents: int(30, 60),
+  hours: credits * 30, // варіант 3: 1 кредит ЄКТС = 30 годин
 }));
 
 const surnames = ["Петренко", "Іваненко", "Сидоренко", "Гнатюк", "Бондаренко", "Литвин",
@@ -73,13 +80,14 @@ const students = Array.from({ length: count }, (_, i) => {
     email: `student${String(i + 1).padStart(4, "0")}@stud.univ.ua`,
     group,
     year: Number(group.split("-")[1][0]), // КН-31 -> 3 курс
+    scholarship: random() < 0.35, // варіант 3
   };
 });
 
 const enrollments = [];
 for (const student of students) {
   const chosen = new Set();
-  const target = int(2, 4);
+  const target = int(2, 5);
   while (chosen.size < target) chosen.add(pick(courses).id);
   for (const courseId of chosen) {
     const course = courses[courseId - 1];
@@ -102,7 +110,12 @@ for (const [entity, items] of Object.entries(dataset)) {
     if (errors.length > 0) throw new Error(`${entity} id=${item.id}: ${errors.join("; ")}`);
   }
 }
+// Записуємо з фіксованим форматуванням і виводимо SHA-256 кожного файлу:
+// повторний запуск з тим самим seed має дати ті самі хеші
+await mkdir(outDir, { recursive: true });
 for (const [entity, items] of Object.entries(dataset)) {
-  await writeAll(entity, items);
-  console.log(`${entity.padEnd(12)} ${items.length}`);
+  const text = `${JSON.stringify(items, null, 2)}\n`;
+  await writeFile(path.join(outDir, `${entity}.json`), text, "utf8");
+  const hash = createHash("sha256").update(text).digest("hex");
+  console.log(`${entity.padEnd(12)} ${String(items.length).padStart(4)}  sha256 ${hash.slice(0, 16)}…`);
 }

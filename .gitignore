@@ -1,4 +1,11 @@
 node_modules/
 /logs/
+/reports/
 .env
 *.tmp
+*.db
+*.db-*
+coverage/
+client/dist/
+samples/big-*.csv
+out.json

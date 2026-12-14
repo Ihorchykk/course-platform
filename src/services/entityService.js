@@ -6,8 +6,11 @@ import {
   UsageError, ValidationError, NotFoundError, ConflictError,
 } from "../utils/errors.js";
 import { logger } from "../utils/logger.js";
+import {
+  matchesAll, conditionsFromObject, parseSort, compareBy,
+} from "./query.js";
 
-function assertEntity(entity) {
+export function assertEntity(entity) {
   if (!Object.hasOwn(schemas, entity)) {
     const known = Object.keys(schemas).join(", ");
     throw new UsageError(`Невідома сутність "${entity}". Доступні: ${known}`);
@@ -15,41 +18,38 @@ function assertEntity(entity) {
 }
 
 // #region list
+// options.conditions – умови [{ field, op, value }] (CLI --where),
+// options.filter – об'єкт { поле: значення } (рівність / входження),
+// options.teacher – фільтр варіанта 3: курси викладача за частиною ПІБ,
+// options.sort – "semester,-credits", options.order – напрям для полів без знака
 export async function list(entity, options = {}) {
   assertEntity(entity);
-  const { filter = {}, sort, order = "asc", page = 1, pageSize = 10 } = options;
-  let items = (await readAll(entity)).filter((item) => matches(item, filter));
-  if (sort) items = items.toSorted(compareBy(sort, order));
+  const {
+    conditions = [], filter = {}, teacher, sort, order = "asc", page = 1, pageSize = 10,
+  } = options;
+  const all = [...conditions, ...conditionsFromObject(entity, filter)];
+  let items = (await readAll(entity)).filter((item) => matchesAll(item, all));
+
+  if (teacher !== undefined) {
+    if (entity !== "courses") throw new UsageError("--teacher застосовується лише до courses");
+    const ids = await teacherIdsByName(teacher);
+    items = items.filter((course) => ids.has(course.teacherId));
+  }
+  const keys = parseSort(entity, sort, order);
+  if (keys.length > 0) items = items.toSorted(compareBy(keys));
   const start = (page - 1) * pageSize;
   return { items: items.slice(start, start + pageSize), total: items.length, page, pageSize };
 }
-
-// Рядки порівнюються за входженням без урахування регістру, інші значення – точно
-function matches(item, filter) {
-  return Object.entries(filter).every(([field, expected]) => {
-    const actual = item[field];
-    if (typeof actual === "string") {
-      return actual.toLowerCase().includes(String(expected).toLowerCase());
-    }
-    return String(actual) === String(expected);
-  });
-}
-
-function compareBy(field, order) {
-  const direction = order === "desc" ? -1 : 1;
-  return (a, b) => {
-    const x = a[field];
-    const y = b[field];
-    if (x === y) return 0;
-    if (x === null || x === undefined) return 1; // порожні значення – в кінець
-    if (y === null || y === undefined) return -1;
-    const result = typeof x === "number" && typeof y === "number"
-      ? x - y
-      : String(x).localeCompare(String(y), "uk");
-    return result * direction;
-  };
-}
 // #endregion
+
+// Варіант 3, ЛР1 завдання 6: id викладачів, у ПІБ яких є заданий фрагмент
+async function teacherIdsByName(part) {
+  const needle = String(part).trim().toLocaleLowerCase("uk");
+  const teachers = await readAll("teachers");
+  return new Set(teachers
+    .filter((t) => t.fullName.toLocaleLowerCase("uk").includes(needle))
+    .map((t) => t.id));
+}
 
 export async function getById(entity, id) {
   assertEntity(entity);
@@ -61,18 +61,19 @@ export async function getById(entity, id) {
 // #region create
 export async function create(entity, data) {
   assertEntity(entity);
-  const errors = validate(entity, data);
+  const { id: _ignored, ...rest } = data;
+  const errors = validate(entity, rest);
   if (errors.length > 0) throw new ValidationError(errors);
 
   const items = await readAll(entity);
-  const fields = normalize(entity, data);
+  const fields = normalize(entity, rest);
   await checkRules(entity, fields, items);
 
   const id = items.reduce((max, item) => Math.max(max, item.id), 0) + 1;
   const record = { id, ...fields };
   items.push(record);
   await writeAll(entity, items);
-  logger.info(`${entity}: створено запис id=${id}`);
+  logger.change(`${entity}: створено запис id=${id}`);
   return record;
 }
 // #endregion
@@ -91,26 +92,42 @@ export async function update(entity, id, patch) {
   await checkRules(entity, updated, items, id);
   items[index] = updated;
   await writeAll(entity, items);
-  logger.info(`${entity}: оновлено запис id=${id}`);
+  logger.change(`${entity}: оновлено запис id=${id}`, { fields: Object.keys(patch) });
   return updated;
 }
 
-export async function remove(entity, id) {
+// #region remove
+// cascade: true – разом зі студентом або курсом видаляються пов'язані enrollments
+// (ЛР1, завдання 8). Викладача з курсами видалити не можна навіть каскадно
+export async function remove(entity, id, { cascade = false } = {}) {
   assertEntity(entity);
   const items = await readAll(entity);
   const index = items.findIndex((x) => x.id === id);
   if (index === -1) throw new NotFoundError(entity, id);
 
+  const report = { [entity]: 1 };
   const dependents = await findDependents(entity, id);
   if (dependents.length > 0) {
-    throw new ConflictError(`Неможливо видалити ${entity} id=${id}: є залежні записи`,
-      dependents);
+    const cascadable = cascade && dependents.every((d) => d.entity === "enrollments");
+    if (!cascadable) {
+      throw new ConflictError(`Неможливо видалити ${entity} id=${id}: є залежні записи`,
+        dependents.map((d) => `${d.entity}.${d.field}: записів – ${d.count}`));
+    }
+    for (const { entity: other, field } of dependents) {
+      const rows = await readAll(other);
+      const kept = rows.filter((row) => row[field] !== id);
+      report[other] = (report[other] ?? 0) + rows.length - kept.length;
+      await writeAll(other, kept);
+      logger.change(`${other}: каскадно видалено ${rows.length - kept.length} записів`,
+        { reason: `${entity} id=${id}` });
+    }
   }
   const [removed] = items.splice(index, 1);
   await writeAll(entity, items);
-  logger.info(`${entity}: видалено запис id=${id}`);
-  return removed;
+  logger.change(`${entity}: видалено запис id=${id}`);
+  return { removed, report };
 }
+// #endregion
 
 // #region rules
 // Правила цілісності: унікальність, зовнішні ключі, місця на курсі
@@ -153,21 +170,22 @@ async function findDependents(entity, id) {
     for (const [field, rule] of Object.entries(schema)) {
       if (rule.ref !== entity) continue;
       const count = (await readAll(other)).filter((x) => x[field] === id).length;
-      if (count > 0) result.push(`${other}.${field}: записів – ${count}`);
+      if (count > 0) result.push({ entity: other, field, count });
     }
   }
   return result;
 }
 
-export async function stats() {
-  const [teachers, courses, students, enrollments] = await Promise.all(
-    ["teachers", "courses", "students", "enrollments"].map((e) => readAll(e)),
-  );
-  const average = (values) => (values.length === 0
+// #region stats
+export function average(values) {
+  return values.length === 0
     ? null
-    : Number((values.reduce((sum, v) => sum + v, 0) / values.length).toFixed(1)));
-  const gradesOf = (records) => records.map((e) => e.grade).filter(Number.isFinite);
+    : Number((values.reduce((sum, v) => sum + v, 0) / values.length).toFixed(1));
+}
+const gradesOf = (records) => records.map((e) => e.grade).filter(Number.isFinite);
 
+// Обчислення статистики над уже прочитаними даними (використовується і в ЛР4)
+export function computeStats({ teachers, courses, students, enrollments }) {
   const perCourse = courses
     .map((course) => {
       const records = enrollments.filter((e) => e.courseId === course.id);
@@ -179,7 +197,17 @@ export async function stats() {
         avgGrade: average(gradesOf(records)),
       };
     })
-    .toSorted((a, b) => b.enrolled - a.enrolled);
+    .toSorted((a, b) => b.enrolled - a.enrolled || a.code.localeCompare(b.code));
+
+  // Варіант 3, ЛР1 завдання 9: частка записів на курси без оцінки
+  const ungraded = enrollments.filter((e) => e.grade === null || e.grade === undefined).length;
+  const ungradedShare = {
+    ungraded,
+    total: enrollments.length,
+    pct: enrollments.length === 0
+      ? 0
+      : Number(((ungraded / enrollments.length) * 100).toFixed(1)),
+  };
 
   return {
     counts: {
@@ -190,6 +218,15 @@ export async function stats() {
     },
     avgCredits: average(courses.map((c) => c.credits)),
     avgGrade: average(gradesOf(enrollments)),
+    ungradedShare,
     perCourse,
   };
 }
+
+export async function stats() {
+  const [teachers, courses, students, enrollments] = await Promise.all(
+    ["teachers", "courses", "students", "enrollments"].map((e) => readAll(e)),
+  );
+  return computeStats({ teachers, courses, students, enrollments });
+}
+// #endregion

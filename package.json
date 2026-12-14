@@ -1,7 +1,7 @@
 {
   "name": "course-platform",
   "version": "1.0.0",
-  "description": "Платформа обліку навчальних курсів: консольна утиліта (ЛР1)",
+  "description": "Платформа обліку навчальних курсів (варіант 3)",
   "type": "module",
   "main": "src/cli.js",
   "bin": {
@@ -15,7 +15,7 @@
     "help": "node src/cli.js help",
     "courses": "node src/cli.js list courses",
     "stats": "node src/cli.js stats",
-    "seed": "node scripts/seed.js --count 50 --seed 42"
+    "seed": "node scripts/seed.js --count 80 --seed 103"
   },
   "license": "MIT"
 }

@@ -1,14 +1,14 @@
 [
-  { "id": 1, "fullName": "Петренко Андрій", "email": "a.petrenko@stud.univ.ua", "group": "КН-31", "year": 3 },
-  { "id": 2, "fullName": "Іваненко Марія", "email": "m.ivanenko@stud.univ.ua", "group": "КН-31", "year": 3 },
-  { "id": 3, "fullName": "Сидоренко Олег", "email": "o.sydorenko@stud.univ.ua", "group": "КН-32", "year": 3 },
-  { "id": 4, "fullName": "Гнатюк Софія", "email": "s.hnatiuk@stud.univ.ua", "group": "ІПЗ-31", "year": 3 },
-  { "id": 5, "fullName": "Бондаренко Дмитро", "email": "d.bondarenko@stud.univ.ua", "group": "КН-31", "year": 3 },
-  { "id": 6, "fullName": "Литвин Анна", "email": "a.lytvyn@stud.univ.ua", "group": "КБ-41", "year": 4 },
-  { "id": 7, "fullName": "Мороз Владислав", "email": "v.moroz@stud.univ.ua", "group": "ІПЗ-31", "year": 3 },
-  { "id": 8, "fullName": "Кравчук Юлія", "email": "yu.kravchuk@stud.univ.ua", "group": "КН-32", "year": 3 },
-  { "id": 9, "fullName": "Олійник Тарас", "email": "t.oliinyk@stud.univ.ua", "group": "КБ-41", "year": 4 },
-  { "id": 10, "fullName": "Савченко Катерина", "email": "k.savchenko@stud.univ.ua", "group": "КН-31", "year": 3 },
-  { "id": 11, "fullName": "Руденко Богдан", "email": "b.rudenko@stud.univ.ua", "group": "ІПЗ-31", "year": 3 },
-  { "id": 12, "fullName": "Захарченко Ірина", "email": "i.zakharchenko@stud.univ.ua", "group": "КБ-41", "year": 4 }
+  {"id":1,"fullName":"Петренко Андрій","email":"a.petrenko@stud.univ.ua","group":"КН-31","year":3,"scholarship":false},
+  {"id":2,"fullName":"Іваненко Марія","email":"m.ivanenko@stud.univ.ua","group":"КН-31","year":3,"scholarship":true},
+  {"id":3,"fullName":"Сидоренко Олег","email":"o.sydorenko@stud.univ.ua","group":"КН-32","year":3,"scholarship":false},
+  {"id":4,"fullName":"Гнатюк Софія","email":"s.hnatiuk@stud.univ.ua","group":"ІПЗ-31","year":3,"scholarship":false},
+  {"id":5,"fullName":"Бондаренко Дмитро","email":"d.bondarenko@stud.univ.ua","group":"КН-31","year":3,"scholarship":true},
+  {"id":6,"fullName":"Литвин Анна","email":"a.lytvyn@stud.univ.ua","group":"КБ-41","year":4,"scholarship":true},
+  {"id":7,"fullName":"Мороз Владислав","email":"v.moroz@stud.univ.ua","group":"ІПЗ-31","year":3,"scholarship":false},
+  {"id":8,"fullName":"Кравчук Юлія","email":"yu.kravchuk@stud.univ.ua","group":"КН-32","year":3,"scholarship":false},
+  {"id":9,"fullName":"Олійник Тарас","email":"t.oliinyk@stud.univ.ua","group":"КБ-41","year":4,"scholarship":false},
+  {"id":10,"fullName":"Савченко Катерина","email":"k.savchenko@stud.univ.ua","group":"КН-31","year":3,"scholarship":true},
+  {"id":11,"fullName":"Руденко Богдан","email":"b.rudenko@stud.univ.ua","group":"ІПЗ-31","year":3,"scholarship":false},
+  {"id":12,"fullName":"Захарченко Ірина","email":"i.zakharchenko@stud.univ.ua","group":"КБ-41","year":4,"scholarship":true}
 ]

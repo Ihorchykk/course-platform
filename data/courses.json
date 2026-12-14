@@ -1,10 +1,10 @@
 [
-  { "id": 1, "code": "TRPP-301", "title": "Технології розробки програмних платформ", "credits": 5, "semester": 5, "teacherId": 1, "maxStudents": 30 },
-  { "id": 2, "code": "DB-201", "title": "Бази даних", "credits": 5, "semester": 3, "teacherId": 2, "maxStudents": 40 },
-  { "id": 3, "code": "WEB-202", "title": "Веб-технології", "credits": 4, "semester": 4, "teacherId": 3, "maxStudents": 35 },
-  { "id": 4, "code": "OOP-102", "title": "Об'єктно-орієнтоване програмування", "credits": 6, "semester": 2, "teacherId": 1, "maxStudents": 45 },
-  { "id": 5, "code": "SEC-401", "title": "Безпека програмних систем", "credits": 4, "semester": 7, "teacherId": 4, "maxStudents": 25 },
-  { "id": 6, "code": "ALG-101", "title": "Алгоритми і структури даних", "credits": 6, "semester": 1, "teacherId": 2, "maxStudents": 50 },
-  { "id": 7, "code": "OS-203", "title": "Операційні системи", "credits": 4, "semester": 4, "teacherId": 5, "maxStudents": 40 },
-  { "id": 8, "code": "ML-402", "title": "Машинне навчання", "credits": 5, "semester": 7, "teacherId": 2, "maxStudents": 20 }
+  {"id":1,"code":"TRPP-301","title":"Технології розробки програмних платформ","credits":5,"semester":5,"teacherId":1,"maxStudents":30,"hours":150},
+  {"id":2,"code":"DB-201","title":"Бази даних","credits":5,"semester":3,"teacherId":2,"maxStudents":40,"hours":150},
+  {"id":3,"code":"WEB-202","title":"Веб-технології","credits":4,"semester":4,"teacherId":3,"maxStudents":35,"hours":120},
+  {"id":4,"code":"OOP-102","title":"Об'єктно-орієнтоване програмування","credits":6,"semester":2,"teacherId":1,"maxStudents":45,"hours":180},
+  {"id":5,"code":"SEC-401","title":"Безпека програмних систем","credits":4,"semester":7,"teacherId":4,"maxStudents":25,"hours":120},
+  {"id":6,"code":"ALG-101","title":"Алгоритми і структури даних","credits":6,"semester":1,"teacherId":2,"maxStudents":50,"hours":180},
+  {"id":7,"code":"OS-203","title":"Операційні системи","credits":4,"semester":4,"teacherId":5,"maxStudents":40,"hours":120},
+  {"id":8,"code":"ML-402","title":"Машинне навчання","credits":5,"semester":7,"teacherId":2,"maxStudents":20,"hours":150}
 ]

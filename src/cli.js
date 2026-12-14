@@ -5,40 +5,50 @@ import { commands } from "./commands/index.js";
 import { AppError, UsageError } from "./utils/errors.js";
 import { logger } from "./utils/logger.js";
 
-const HELP = `Платформа обліку навчальних курсів – консольна утиліта
+const HELP = `Платформа обліку навчальних курсів – консольна утиліта (варіант 3)
 
 Використання: node src/cli.js <команда> [сутність] [id] [опції]
 
 Команди:
-  list <entity>                      список записів
-  get <entity> <id>                  один запис
-  add <entity> --set поле=значення   створити запис
-  update <entity> <id> --set ...     змінити поля запису
-  remove <entity> <id> [--yes]       видалити запис
-  stats                              статистика
-  help                               ця довідка
+  list <entity>                    список записів
+  get <entity> <id>                один запис
+  add <entity> --set поле=значення створити запис
+  update <entity> <id> --set ...   змінити поля запису
+  remove <entity> <id> [--yes]     видалити запис (--cascade – разом із записами на курси)
+  stats                            статистика
+  help                             ця довідка
 
 Сутності: teachers, courses, students, enrollments
 
 Опції:
-  --where поле=значення   фільтр (можна повторювати)
-  --sort поле [--desc]    сортування
-  --page N --limit N      пагінація
-  --json                  результат у форматі JSON
-  -y, --yes               видалення без підтвердження
+  --where умова          фільтр, можна повторювати (логічне «і»):
+                         поле=значення, поле!=значення, поле>=N, поле<=N, поле>N, поле<N,
+                         поле~=текст (входження без урахування регістру), поле=null
+  --teacher ПІБ          курси викладача за частиною ПІБ (лише list courses)
+  --sort поля [--desc]   сортування: --sort semester,-credits (мінус – спадання)
+  --page N --limit N     пагінація
+  --fields a,b,c         лише вказані колонки
+  --json                 результат у форматі JSON
+  -y, --yes              видалення без підтвердження
+  --cascade              каскадне видалення пов'язаних enrollments
+  -v, --verbose          докладний журнал (рівень debug)
 
 Коди виходу: 0 успіх, 1 помилка, 2 аргументи, 3 валідація,
-             4 не знайдено, 5 конфлікт`;
+             4 не знайдено, 5 конфлікт, 130 скасовано (Ctrl+C)`;
 
-const options = {
+export const options = {
   where: { type: "string", multiple: true },
   set: { type: "string", multiple: true },
   sort: { type: "string" },
   desc: { type: "boolean" },
   page: { type: "string" },
   limit: { type: "string" },
+  fields: { type: "string" },
+  teacher: { type: "string" },
   json: { type: "boolean" },
   yes: { type: "boolean", short: "y" },
+  cascade: { type: "boolean" },
+  verbose: { type: "boolean", short: "v" },
   help: { type: "boolean", short: "h" },
 };
 
@@ -52,11 +62,15 @@ function parseId(raw) {
 }
 
 // Перетворює будь-яку помилку на повідомлення в stderr і код виходу
-function handleError(err) {
+export function handleError(err) {
   if (err instanceof AppError) {
     console.error(`Помилка: ${err.message}`);
     for (const detail of err.details) console.error(`  • ${detail}`);
     return err.exitCode;
+  }
+  if (err.name === "AbortError") {
+    console.error("Операцію скасовано");
+    return 130;
   }
   if (err.code?.startsWith("ERR_PARSE_ARGS")) {
     console.error(`Помилка аргументів: ${err.message}`);
@@ -68,12 +82,13 @@ function handleError(err) {
 }
 
 // #region main
-async function main(argv) {
+export async function main(argv) {
   const { values, positionals } = parseArgs({
     args: argv,
     options,
     allowPositionals: true,
   });
+  if (values.verbose) logger.setLevel("debug");
   const [command = "help", entity, rawId] = positionals;
   if (values.help || command === "help") {
     console.log(HELP);
@@ -82,7 +97,7 @@ async function main(argv) {
   if (!Object.hasOwn(commands, command)) {
     throw new UsageError(`Невідома команда "${command}". Довідка: команда help`);
   }
-  await commands[command]({ entity, id: parseId(rawId), values });
+  await commands[command]({ entity, id: parseId(rawId), values, positionals });
 }
 
 try {
@@ -90,4 +105,5 @@ try {
 } catch (err) {
   process.exitCode = handleError(err);
 }
+await logger.flush();
 // #endregion

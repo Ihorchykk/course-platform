@@ -2,8 +2,12 @@
 const EMPTY = "–";
 const MAX_WIDTH = 40;
 
-const toCell = (value) =>
-  value === null || value === undefined ? EMPTY : String(value);
+const toCell = (value) => {
+  if (value === null || value === undefined) return EMPTY;
+  if (Array.isArray(value)) return value.join(", ");
+  if (typeof value === "boolean") return value ? "так" : "ні";
+  return String(value);
+};
 
 const fit = (text, width) =>
   text.length > width ? `${text.slice(0, width - 1)}…` : text.padEnd(width);
@@ -27,11 +31,13 @@ export function formatTable(rows, columns) {
 export function formatStats(stats) {
   const counts = Object.entries(stats.counts)
     .map(([name, count]) => `  ${name.padEnd(12)} ${count}`);
+  const u = stats.ungradedShare;
   return [
     "Кількість записів:",
     ...counts,
     `Середня кількість кредитів курсу: ${toCell(stats.avgCredits)}`,
     `Середня оцінка: ${toCell(stats.avgGrade)}`,
+    `Частка записів без оцінки: ${u.pct} % (${u.ungraded} з ${u.total})`,
     "",
     "Курси за кількістю записів:",
     formatTable(stats.perCourse),
