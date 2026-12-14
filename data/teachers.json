@@ -1,0 +1,37 @@
+[
+  {
+    "id": 1,
+    "fullName": "Коваленко Олена Петрівна",
+    "email": "o.kovalenko@univ.edu.ua",
+    "department": "Кафедра програмної інженерії",
+    "position": "доцент"
+  },
+  {
+    "id": 2,
+    "fullName": "Мельник Андрій Васильович",
+    "email": "a.melnyk@univ.edu.ua",
+    "department": "Кафедра комп'ютерних наук",
+    "position": "професор"
+  },
+  {
+    "id": 3,
+    "fullName": "Шевченко Ірина Олегівна",
+    "email": "i.shevchenko@univ.edu.ua",
+    "department": "Кафедра програмної інженерії",
+    "position": "ст. викладач"
+  },
+  {
+    "id": 4,
+    "fullName": "Бондар Максим Іванович",
+    "email": "m.bondar@univ.edu.ua",
+    "department": "Кафедра кібербезпеки",
+    "position": "доцент"
+  },
+  {
+    "id": 5,
+    "fullName": "Ткаченко Наталія Сергіївна",
+    "email": "n.tkachenko@univ.edu.ua",
+    "department": "Кафедра комп'ютерних наук",
+    "position": "асистент"
+  }
+]
