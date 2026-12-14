@@ -7,6 +7,11 @@ import {
 } from "../utils/errors.js";
 import { logger } from "../utils/logger.js";
 import { bus, EVENTS } from "../events/bus.js";
+import { withLock } from "../utils/mutex.js";
+
+// Усі зміни JSON-сховища виконуються послідовно під одним ключем (ЛР3, п. 3.6):
+// операція видалення з каскадом і запис на курс читають кілька файлів одночасно
+const LOCK = "json-store";
 import {
   matchesAll, conditionsFromObject, parseSort, compareBy,
 } from "./query.js";
@@ -74,7 +79,11 @@ export async function getById(entity, id) {
 }
 
 // #region create
-export async function create(entity, data) {
+export function create(entity, data) {
+  return withLock(LOCK, () => createUnlocked(entity, data));
+}
+
+async function createUnlocked(entity, data) {
   assertEntity(entity);
   const { id: _ignored, ...rest } = data;
   const errors = validate(entity, rest);
@@ -94,10 +103,16 @@ export async function create(entity, data) {
 }
 // #endregion
 
-export async function update(entity, id, patch) {
+// options.replace – повна заміна (PUT): відсутні необов'язкові поля видаляються;
+// options.precondition(current) – перевірка всередині блокування (If-Match, права доступу)
+export function update(entity, id, patch, options = {}) {
+  return withLock(LOCK, () => updateUnlocked(entity, id, patch, options));
+}
+
+async function updateUnlocked(entity, id, patch, { replace = false, precondition } = {}) {
   assertEntity(entity);
   if ("id" in patch) throw new ValidationError(["id: поле змінювати не можна"]);
-  const errors = validate(entity, patch, { partial: true });
+  const errors = validate(entity, patch, { partial: !replace });
   if (errors.length > 0) throw new ValidationError(errors);
 
   const items = await readAll(entity);
@@ -105,7 +120,8 @@ export async function update(entity, id, patch) {
   if (index === -1) throw new NotFoundError(entity, id);
 
   const before = items[index];
-  const updated = { ...before, ...patch };
+  await precondition?.(before);
+  const updated = replace ? { id, ...normalize(entity, patch) } : { ...before, ...patch };
   await checkRules(entity, updated, items, id);
   items[index] = updated;
   await writeAll(entity, items);
@@ -117,11 +133,16 @@ export async function update(entity, id, patch) {
 // #region remove
 // cascade: true – разом зі студентом або курсом видаляються пов'язані enrollments
 // (ЛР1, завдання 8). Викладача з курсами видалити не можна навіть каскадно
-export async function remove(entity, id, { cascade = false } = {}) {
+export function remove(entity, id, { cascade = false, precondition } = {}) {
+  return withLock(LOCK, () => removeUnlocked(entity, id, { cascade, precondition }));
+}
+
+async function removeUnlocked(entity, id, { cascade = false, precondition } = {}) {
   assertEntity(entity);
   const items = await readAll(entity);
   const index = items.findIndex((x) => x.id === id);
   if (index === -1) throw new NotFoundError(entity, id);
+  await precondition?.(items[index]);
 
   const report = { [entity]: 1 };
   const dependents = await findDependents(entity, id);
@@ -190,7 +211,11 @@ async function checkRules(entity, record, items, currentId = null) {
 // n рядків має складність O(n), а не O(n²), як при поелементному виклику create().
 // rows: [{ line, data }] – дані вже пройшли перевірку схемою.
 // Повертає { created, rejected: [{ line, errors }] }; dryRun – нічого не записує
-export async function createMany(entity, rows, { dryRun = false } = {}) {
+export function createMany(entity, rows, { dryRun = false } = {}) {
+  return withLock(LOCK, () => createManyUnlocked(entity, rows, { dryRun }));
+}
+
+async function createManyUnlocked(entity, rows, { dryRun = false } = {}) {
   assertEntity(entity);
   const schema = schemas[entity];
   const items = await readAll(entity);
@@ -275,6 +300,39 @@ async function findDependents(entity, id) {
   }
   return result;
 }
+
+// #region course-grades
+// Варіант 3, ЛР3 завдання 6: статистика оцінок курсу (GET /courses/{id}/grades)
+export function gradeStats(course, records) {
+  const grades = records.map((e) => e.grade).filter(Number.isFinite).toSorted((a, b) => a - b);
+  const mid = Math.floor(grades.length / 2);
+  const median = grades.length === 0
+    ? null
+    : grades.length % 2 ? grades[mid] : (grades[mid - 1] + grades[mid]) / 2;
+  // Шкала ECTS: A 90–100, B 82–89, C 74–81, D 64–73, E 60–63, FX 35–59, F 0–34
+  const scale = [["A", 90], ["B", 82], ["C", 74], ["D", 64], ["E", 60], ["FX", 35], ["F", 0]];
+  const ects = Object.fromEntries(scale.map(([letter]) => [letter, 0]));
+  for (const g of grades) ects[scale.find(([, min]) => g >= min)[0]] += 1;
+  return {
+    courseId: course.id,
+    code: course.code,
+    enrolled: records.length,
+    graded: grades.length,
+    ungraded: records.length - grades.length,
+    avg: average(grades),
+    min: grades[0] ?? null,
+    max: grades.at(-1) ?? null,
+    median,
+    ects,
+  };
+}
+
+export async function courseGrades(courseId) {
+  const course = await getById("courses", courseId); // 404, якщо курсу немає
+  const records = (await readAll("enrollments")).filter((e) => e.courseId === courseId);
+  return gradeStats(course, records);
+}
+// #endregion
 
 // #region stats
 export function average(values) {

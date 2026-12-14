@@ -10,3 +10,7 @@ export const VARIANT_FIELDS = {
     scholarship: { type: "boolean", required: true }, // чи отримує стипендію
   },
 };
+
+// ЛР3, табл. 3.2: сортування за замовчуванням і фільтр-діапазон
+export const DEFAULT_SORT = { enrollments: "-enrolledAt" };
+export const RANGE_FILTERS = { enrollments: ["grade"] }; // grade_min, grade_max

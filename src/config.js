@@ -22,4 +22,11 @@ export const config = Object.freeze({
   logFormat: env.LOG_FORMAT ?? "text",
   logToFile: env.LOG_TO_FILE !== "false" && env.NODE_ENV !== "test",
   pageSize: Number(env.PAGE_SIZE ?? 10),
+  // HTTP-сервер (ЛР3)
+  host: env.HOST ?? "127.0.0.1",
+  port: Number(env.PORT ?? 3000),
+  corsOrigins: (env.CORS_ORIGINS ?? "http://localhost:5173")
+    .split(",").map((s) => s.trim()).filter(Boolean),
+  rateLimit: Number(env.RATE_LIMIT ?? 150), // варіант 3: 150 запитів за хвилину
+  enableTestRoutes: env.ENABLE_TEST_ROUTES === "true",
 });

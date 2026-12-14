@@ -1,0 +1,54 @@
+### Запити до API (розширення VS Code «REST Client» або IntelliJ HTTP Client)
+@base = http://127.0.0.1:3000/api
+
+### Стан сервера
+GET {{base}}/health
+
+### Статистика
+GET {{base}}/stats
+
+### Курси 7 семестру, за спаданням кредитів
+GET {{base}}/courses?semester=7&sort=-credits
+
+### Курси викладача за частиною ПІБ (варіант 3)
+GET {{base}}/courses?teacher=%D0%BC%D0%B5%D0%BB%D1%8C%D0%BD%D0%B8%D0%BA
+
+### Записи з оцінкою в діапазоні 80–95 (варіант 3: grade_min, grade_max; сортування за замовчуванням -enrolledAt)
+GET {{base}}/enrollments?grade_min=80&grade_max=95
+
+### Записи без оцінки
+GET {{base}}/enrollments?grade=null
+
+### Статистика оцінок курсу (вкладений ресурс варіанта 3)
+GET {{base}}/courses/2/grades
+
+### Неіснуючий курс -> 404
+GET {{base}}/courses/999/grades
+
+### Створення курсу -> 201 + Location
+POST {{base}}/courses
+Content-Type: application/json
+
+{"code":"QA-501","title":"Забезпечення якості ПЗ","credits":4,"semester":6,"teacherId":3,"maxStudents":25,"hours":120}
+
+### Некоректне тіло -> 400
+POST {{base}}/courses
+Content-Type: application/json
+
+{"code":"bad","credits":99}
+
+### Правило предметної області -> 422 (email уже існує)
+POST {{base}}/students
+Content-Type: application/json
+
+{"fullName":"Петренко Андрій","email":"a.petrenko@stud.univ.ua","group":"КН-31","year":3,"scholarship":false}
+
+### Часткова зміна з If-Match (підставте ETag з GET) -> 200 або 412
+PATCH {{base}}/courses/1
+Content-Type: application/json
+If-Match: W/"підставте-etag"
+
+{"maxStudents":35}
+
+### Видалення викладача з курсами -> 409
+DELETE {{base}}/teachers/2
