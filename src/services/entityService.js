@@ -6,6 +6,7 @@ import {
   UsageError, ValidationError, NotFoundError, ConflictError,
 } from "../utils/errors.js";
 import { logger } from "../utils/logger.js";
+import { bus, EVENTS } from "../events/bus.js";
 import {
   matchesAll, conditionsFromObject, parseSort, compareBy,
 } from "./query.js";
@@ -51,6 +52,20 @@ async function teacherIdsByName(part) {
     .map((t) => t.id));
 }
 
+// Усі записи сутності (експорт, звіти)
+export async function all(entity) {
+  assertEntity(entity);
+  return readAll(entity);
+}
+
+// Знімок усіх колекцій одним читанням (звіти ЛР2)
+export async function snapshot() {
+  const [teachers, courses, students, enrollments] = await Promise.all(
+    ["teachers", "courses", "students", "enrollments"].map((e) => readAll(e)),
+  );
+  return { teachers, courses, students, enrollments };
+}
+
 export async function getById(entity, id) {
   assertEntity(entity);
   const item = (await readAll(entity)).find((x) => x.id === id);
@@ -74,6 +89,7 @@ export async function create(entity, data) {
   items.push(record);
   await writeAll(entity, items);
   logger.change(`${entity}: створено запис id=${id}`);
+  bus.emit(EVENTS.CREATED, { entity, record });
   return record;
 }
 // #endregion
@@ -88,11 +104,13 @@ export async function update(entity, id, patch) {
   const index = items.findIndex((x) => x.id === id);
   if (index === -1) throw new NotFoundError(entity, id);
 
-  const updated = { ...items[index], ...patch };
+  const before = items[index];
+  const updated = { ...before, ...patch };
   await checkRules(entity, updated, items, id);
   items[index] = updated;
   await writeAll(entity, items);
   logger.change(`${entity}: оновлено запис id=${id}`, { fields: Object.keys(patch) });
+  bus.emit(EVENTS.UPDATED, { entity, before, record: updated });
   return updated;
 }
 
@@ -118,6 +136,9 @@ export async function remove(entity, id, { cascade = false } = {}) {
       const kept = rows.filter((row) => row[field] !== id);
       report[other] = (report[other] ?? 0) + rows.length - kept.length;
       await writeAll(other, kept);
+      for (const row of rows.filter((r) => r[field] === id)) {
+        bus.emit(EVENTS.REMOVED, { entity: other, record: row, cascade: true });
+      }
       logger.change(`${other}: каскадно видалено ${rows.length - kept.length} записів`,
         { reason: `${entity} id=${id}` });
     }
@@ -125,6 +146,7 @@ export async function remove(entity, id, { cascade = false } = {}) {
   const [removed] = items.splice(index, 1);
   await writeAll(entity, items);
   logger.change(`${entity}: видалено запис id=${id}`);
+  bus.emit(EVENTS.REMOVED, { entity, record: removed });
   return { removed, report };
 }
 // #endregion
@@ -160,6 +182,84 @@ async function checkRules(entity, record, items, currentId = null) {
     }
   }
   if (errors.length > 0) throw new ValidationError(errors);
+}
+// #endregion
+
+// #region create-many
+// Пакетне створення (ЛР2, імпорт). Індекси Set/Map будуються один раз, тому перевірка
+// n рядків має складність O(n), а не O(n²), як при поелементному виклику create().
+// rows: [{ line, data }] – дані вже пройшли перевірку схемою.
+// Повертає { created, rejected: [{ line, errors }] }; dryRun – нічого не записує
+export async function createMany(entity, rows, { dryRun = false } = {}) {
+  assertEntity(entity);
+  const schema = schemas[entity];
+  const items = await readAll(entity);
+  let nextId = items.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+
+  const uniques = new Map(); // поле -> Set значень у нижньому регістрі
+  const refs = new Map(); // поле -> Set наявних id
+  for (const [field, rule] of Object.entries(schema)) {
+    if (rule.unique) {
+      uniques.set(field, new Set(items.map((x) => String(x[field]).toLowerCase())));
+    }
+    if (rule.ref) refs.set(field, new Set((await readAll(rule.ref)).map((x) => x.id)));
+  }
+  let pairs = null; // "studentId:courseId"
+  let taken = null; // courseId -> кількість записів
+  let capacity = null; // courseId -> maxStudents
+  if (entity === "enrollments") {
+    pairs = new Set(items.map((e) => `${e.studentId}:${e.courseId}`));
+    taken = new Map();
+    for (const e of items) taken.set(e.courseId, (taken.get(e.courseId) ?? 0) + 1);
+    capacity = new Map((await readAll("courses")).map((c) => [c.id, c.maxStudents]));
+  }
+
+  const created = [];
+  const rejected = [];
+  for (const { line, data } of rows) {
+    const fields = normalize(entity, data);
+    const errors = [];
+    for (const [field, set] of uniques) {
+      const value = fields[field];
+      if (value != null && set.has(String(value).toLowerCase())) {
+        errors.push(`${field}: значення "${value}" вже існує`);
+      }
+    }
+    for (const [field, set] of refs) {
+      const value = fields[field];
+      if (value != null && !set.has(value)) {
+        errors.push(`${field}: у ${schema[field].ref} немає запису з id=${value}`);
+      }
+    }
+    if (pairs && errors.length === 0) {
+      const key = `${fields.studentId}:${fields.courseId}`;
+      if (pairs.has(key)) errors.push("студент уже записаний на цей курс");
+      const count = taken.get(fields.courseId) ?? 0;
+      if (count >= capacity.get(fields.courseId)) {
+        errors.push(`курс id=${fields.courseId} заповнений: ${count}/${capacity.get(fields.courseId)}`);
+      }
+    }
+    if (errors.length > 0) {
+      rejected.push({ line, errors });
+      continue;
+    }
+    // Оновлюємо індекси, щоб дублікати всередині самого файлу теж відхилялися
+    for (const [field, set] of uniques) {
+      if (fields[field] != null) set.add(String(fields[field]).toLowerCase());
+    }
+    if (pairs) {
+      pairs.add(`${fields.studentId}:${fields.courseId}`);
+      taken.set(fields.courseId, (taken.get(fields.courseId) ?? 0) + 1);
+    }
+    const record = { id: nextId, ...fields };
+    nextId += 1;
+    created.push(record);
+  }
+  if (!dryRun && created.length > 0) {
+    await writeAll(entity, [...items, ...created]);
+    logger.change(`${entity}: імпортовано записів – ${created.length}`);
+  }
+  return { created: created.length, rejected };
 }
 // #endregion
 
@@ -224,9 +324,6 @@ export function computeStats({ teachers, courses, students, enrollments }) {
 }
 
 export async function stats() {
-  const [teachers, courses, students, enrollments] = await Promise.all(
-    ["teachers", "courses", "students", "enrollments"].map((e) => readAll(e)),
-  );
-  return computeStats({ teachers, courses, students, enrollments });
+  return computeStats(await snapshot());
 }
 // #endregion

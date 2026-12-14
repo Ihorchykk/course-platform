@@ -7,5 +7,5 @@ node_modules/
 *.db-*
 coverage/
 client/dist/
-samples/big-*.csv
+samples/big-*
 out.json

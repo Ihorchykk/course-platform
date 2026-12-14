@@ -15,7 +15,12 @@
     "help": "node src/cli.js help",
     "courses": "node src/cli.js list courses",
     "stats": "node src/cli.js stats",
-    "seed": "node scripts/seed.js --count 80 --seed 103"
+    "seed": "node scripts/seed.js --count 80 --seed 103",
+    "gen:csv": "node scripts/gen-enrollments-csv.js --count 200000 --out samples/big-enrollments.tsv",
+    "bench:import": "node scripts/bench-import.js --file samples/big-enrollments.tsv --runs 3",
+    "demo:loop": "node scripts/event-loop.js && node scripts/event-loop-scenarios.js",
+    "import:sample": "node src/cli.js import enrollments --file samples/enrollments.tsv --dry-run",
+    "reports": "node src/cli.js report all"
   },
   "license": "MIT"
 }

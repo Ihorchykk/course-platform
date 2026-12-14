@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 // Точка входу консольної утиліти «Платформа обліку навчальних курсів»
 import { parseArgs } from "node:util";
-import { commands } from "./commands/index.js";
+import { commands as crud } from "./commands/index.js";
+import { ioCommands } from "./commands/io.js";
+import { flushAudit } from "./events/auditLog.js"; // підписка журналу аудиту на події
 import { AppError, UsageError } from "./utils/errors.js";
 import { logger } from "./utils/logger.js";
+
+const commands = { ...crud, ...ioCommands };
 
 const HELP = `Платформа обліку навчальних курсів – консольна утиліта (варіант 3)
 
@@ -16,6 +20,10 @@ const HELP = `Платформа обліку навчальних курсів 
   update <entity> <id> --set ...   змінити поля запису
   remove <entity> <id> [--yes]     видалити запис (--cascade – разом із записами на курси)
   stats                            статистика
+  export <entity> [--out f.csv]    експорт у CSV (--delimiter, --bom)
+  import <entity> --file f.tsv     потоковий імпорт CSV/TSV (--dry-run, --delimiter)
+  import-all --dir каталог         імпорт teachers -> courses -> students -> enrollments
+  report <courses|groups|daily|all> звіти (--format md|csv|json, --timeout мс)
   help                             ця довідка
 
 Сутності: teachers, courses, students, enrollments
@@ -31,6 +39,7 @@ const HELP = `Платформа обліку навчальних курсів 
   --json                 результат у форматі JSON
   -y, --yes              видалення без підтвердження
   --cascade              каскадне видалення пов'язаних enrollments
+  --delimiter d          роздільник CSV: tab | comma | semicolon | pipe | символ
   -v, --verbose          докладний журнал (рівень debug)
 
 Коди виходу: 0 успіх, 1 помилка, 2 аргументи, 3 валідація,
@@ -49,6 +58,15 @@ export const options = {
   yes: { type: "boolean", short: "y" },
   cascade: { type: "boolean" },
   verbose: { type: "boolean", short: "v" },
+  out: { type: "string" },
+  file: { type: "string" },
+  dir: { type: "string" },
+  delimiter: { type: "string" },
+  bom: { type: "boolean" },
+  "dry-run": { type: "boolean" },
+  format: { type: "string" },
+  timeout: { type: "string" },
+  only: { type: "string" },
   help: { type: "boolean", short: "h" },
 };
 
@@ -105,5 +123,5 @@ try {
 } catch (err) {
   process.exitCode = handleError(err);
 }
-await logger.flush();
+await Promise.all([logger.flush(), flushAudit()]);
 // #endregion
